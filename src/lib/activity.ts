@@ -36,7 +36,7 @@ export async function readRemoteStore(): Promise<(StoreData & { etag: string }) 
     posts: parsed.posts,
     comments: parsed.comments,
     reactions: parsed.reactions,
-    etag: result.blob.etag,
+    etag: result.blob.etag.replace(/^W\//, "").replaceAll('"', ""),
   };
 }
 
