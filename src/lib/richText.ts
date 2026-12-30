@@ -1,3 +1,13 @@
+export function looksLikeHtml(body: string) {
+  return /<\/?(?:p|div|h[1-6]|ul|ol|li|blockquote|img|figure|span|br|strong|em|u|s)\b/i.test(body);
+}
+
+export function editorHtml(body: string) {
+  const source = body.replace(/\r\n/g, "\n").trim();
+  if (!source) return "";
+  return looksLikeHtml(source) ? source : markdownToHtml(source);
+}
+
 export function markdownToHtml(markdown: string): string {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: string[] = [];
@@ -59,57 +69,36 @@ export function markdownToHtml(markdown: string): string {
 
 export function htmlToMarkdown(root: HTMLElement): string {
   const blocks: string[] = [];
-  root.childNodes.forEach((node) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = (node.textContent ?? "").replace(/\u00a0/g, " ").trim();
-      if (text) blocks.push(escapeInline(text));
-      return;
-    }
-    if (!(node instanceof HTMLElement)) return;
-    const tag = node.tagName;
-    if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") {
-      const text = inlineToMarkdown(node).trim();
-      if (text) blocks.push(`## ${text}`);
-      return;
-    }
-    if (tag === "BLOCKQUOTE") {
-      const text = inlineToMarkdown(node).trim();
-      if (text) blocks.push(text.split("\n").map((line) => `> ${line}`).join("\n"));
-      return;
-    }
-    if (tag === "UL") {
-      const items = directItems(node)
-        .map((item) => `- ${inlineToMarkdown(item).trim()}`)
-        .filter((item) => item !== "-");
-      if (items.length) blocks.push(items.join("\n"));
-      return;
-    }
-    if (tag === "OL") {
-      const items = directItems(node)
-        .map((item, itemIndex) => `${itemIndex + 1}. ${inlineToMarkdown(item).trim()}`)
-        .filter((item) => !/^\d+\.\s*$/.test(item));
-      if (items.length) blocks.push(items.join("\n"));
-      return;
-    }
-    const text = inlineToMarkdown(node).trim();
-    if (text) blocks.push(text);
-  });
+  serializeBlocks(root, blocks);
   return blocks.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 const blockTags = new Set(["P", "H1", "H2", "H3", "H4", "DIV", "BLOCKQUOTE", "UL", "OL", "LI"]);
 
+export function repairLists(root: HTMLElement) {
+  let moved = true;
+  while (moved) {
+    moved = false;
+    for (const list of [...root.querySelectorAll("ul, ol")]) {
+      if (!(list instanceof HTMLElement)) continue;
+      const parent = list.parentElement;
+      if (!parent || parent === root) continue;
+      if (parent.tagName !== "P" && parent.tagName !== "DIV") continue;
+      liftList(list, parent);
+      moved = true;
+      break;
+    }
+  }
+}
+
 export function normalizeEditor(root: HTMLElement) {
+  repairLists(root);
   if (!needsBlocks(root)) return;
   const offsets = selectionOffsets(root);
-  const paragraphs = splitInlines(root);
+  const blocks = splitBlocks(root);
   root.replaceChildren();
-  for (const fragment of paragraphs) {
-    const paragraph = document.createElement("p");
-    paragraph.append(fragment);
-    if (!paragraph.textContent) paragraph.append(document.createElement("br"));
-    root.append(paragraph);
-  }
+  for (const block of blocks) root.append(block);
+  repairLists(root);
   if (offsets) restoreOffsets(root, offsets.start, offsets.end);
 }
 
@@ -124,14 +113,23 @@ function needsBlocks(root: HTMLElement) {
   });
 }
 
-function splitInlines(root: HTMLElement) {
-  const paragraphs: DocumentFragment[] = [];
+function splitBlocks(root: HTMLElement) {
+  const blocks: HTMLElement[] = [];
   let current = document.createDocumentFragment();
   const flush = () => {
-    paragraphs.push(current);
+    if (current.childNodes.length === 0 && blocks.length === 0) {
+      current = document.createDocumentFragment();
+      return;
+    }
+    blocks.push(paragraphFrom(current));
     current = document.createDocumentFragment();
   };
   for (const node of [...root.childNodes]) {
+    if (node instanceof HTMLElement && isBlockTag(node.tagName)) {
+      if (current.childNodes.length > 0) flush();
+      blocks.push(node);
+      continue;
+    }
     if (node instanceof HTMLElement && node.tagName === "BR") {
       flush();
       continue;
@@ -146,8 +144,19 @@ function splitInlines(root: HTMLElement) {
     }
     current.append(node);
   }
-  flush();
-  return paragraphs.filter((fragment, index) => fragment.childNodes.length > 0 || index < paragraphs.length - 1);
+  if (current.childNodes.length > 0 || blocks.length === 0) flush();
+  return blocks;
+}
+
+function paragraphFrom(fragment: DocumentFragment) {
+  const paragraph = document.createElement("p");
+  paragraph.append(fragment);
+  if (!paragraph.textContent) paragraph.append(document.createElement("br"));
+  return paragraph;
+}
+
+function isBlockTag(tag: string) {
+  return blockTags.has(tag) && tag !== "LI";
 }
 
 function selectionOffsets(root: HTMLElement) {
@@ -201,6 +210,88 @@ export function normalizeUrl(input: string): string {
   if (/^(https?:|mailto:|\/|#)/i.test(trimmed)) return trimmed;
   if (/^[\w.-]+\.[a-z]{2,}([/?#].*)?$/i.test(trimmed)) return `https://${trimmed}`;
   return "";
+}
+
+function serializeBlocks(parent: Node, blocks: string[]) {
+  parent.childNodes.forEach((node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = (node.textContent ?? "").replace(/\u00a0/g, " ").trim();
+      if (text) blocks.push(escapeInline(text));
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    const tag = node.tagName;
+    if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") {
+      const text = inlineToMarkdown(node).trim();
+      if (text) blocks.push(`## ${text}`);
+      return;
+    }
+    if (tag === "BLOCKQUOTE") {
+      const text = inlineToMarkdown(node).trim();
+      if (text) blocks.push(text.split("\n").map((line) => `> ${line}`).join("\n"));
+      return;
+    }
+    if (tag === "UL") {
+      const items = directItems(node)
+        .map((item) => `- ${inlineToMarkdown(item).trim()}`)
+        .filter((item) => item !== "-");
+      if (items.length) blocks.push(items.join("\n"));
+      return;
+    }
+    if (tag === "OL") {
+      const items = directItems(node)
+        .map((item, itemIndex) => `${itemIndex + 1}. ${inlineToMarkdown(item).trim()}`)
+        .filter((item) => !/^\d+\.\s*$/.test(item));
+      if (items.length) blocks.push(items.join("\n"));
+      return;
+    }
+    if ((tag === "P" || tag === "DIV") && hasBlockChild(node)) {
+      serializeBlocks(node, blocks);
+      return;
+    }
+    const text = inlineToMarkdown(node).trim();
+    if (text) blocks.push(text);
+  });
+}
+
+function hasBlockChild(node: HTMLElement) {
+  return [...node.children].some((child) => isBlockTag(child.tagName) || child.tagName === "UL" || child.tagName === "OL");
+}
+
+function liftList(list: HTMLElement, parent: HTMLElement) {
+  const before = document.createDocumentFragment();
+  const after = document.createDocumentFragment();
+  let seen = false;
+  for (const child of [...parent.childNodes]) {
+    if (child === list) {
+      seen = true;
+      continue;
+    }
+    (seen ? after : before).append(child);
+  }
+  const host = parent.parentNode;
+  if (!host) return;
+  if (fragmentHasContent(before)) {
+    const lead = parent.cloneNode(false) as HTMLElement;
+    lead.append(before);
+    host.insertBefore(lead, parent);
+  }
+  host.insertBefore(list, parent);
+  if (fragmentHasContent(after)) {
+    const trail = parent.cloneNode(false) as HTMLElement;
+    trail.append(after);
+    host.insertBefore(trail, parent);
+  }
+  parent.remove();
+}
+
+function fragmentHasContent(fragment: DocumentFragment) {
+  return [...fragment.childNodes].some((node) => {
+    if (node.nodeType === Node.TEXT_NODE) return Boolean((node.textContent ?? "").trim());
+    if (!(node instanceof HTMLElement)) return false;
+    if (node.tagName === "BR") return false;
+    return Boolean(node.textContent?.trim()) || node.tagName === "UL" || node.tagName === "OL" || node.tagName === "IMG";
+  });
 }
 
 function isBlockStart(line: string) {

@@ -221,5 +221,6 @@ If you have a number that complicates one of these posts, bring it. Include the 
       },
     ],
     reactions,
+    reads: [],
   };
 }

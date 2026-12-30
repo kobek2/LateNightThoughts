@@ -44,10 +44,16 @@ export type StoredReaction = {
   stance: Stance;
 };
 
+export type StoredRead = {
+  postId: string;
+  visitorId: string;
+};
+
 export type StoreData = {
   posts: StoredPost[];
   comments: StoredComment[];
   reactions: StoredReaction[];
+  reads: StoredRead[];
 };
 
 export type TakeView = Take & {
@@ -77,6 +83,7 @@ export type PostView = {
   updatedAt: string;
   readingMinutes: number;
   commentCount: number;
+  readCount: number;
   leadTake: TakeView | null;
   takes: TakeView[];
   sources: Source[];
@@ -91,6 +98,7 @@ export type PostSummary = {
   createdAt: string;
   updatedAt: string;
   commentCount: number;
+  readCount: number;
 };
 
 export type EditorPost = {
@@ -104,6 +112,7 @@ export type EditorPost = {
   sources: Source[];
   status: PostStatus;
   updatedAt: string;
+  readCount: number;
   comments: {
     id: string;
     authorName: string;

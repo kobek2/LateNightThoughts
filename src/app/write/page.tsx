@@ -3,7 +3,7 @@ import Link from "next/link";
 import { DeletePostButton } from "@/components/DeletePostButton";
 import { LockButton, WriteGate } from "@/components/WriteGate";
 import { studioOpen } from "@/lib/auth";
-import { formatDate } from "@/lib/format";
+import { formatDate, readLabel } from "@/lib/format";
 import { listEditorPosts } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -49,7 +49,7 @@ export default async function WritePage() {
                       <span>
                         {draft
                           ? "Not published"
-                          : `${post.commentCount} ${post.commentCount === 1 ? "comment" : "comments"}`}
+                          : `${readLabel(post.readCount)} · ${post.commentCount} ${post.commentCount === 1 ? "comment" : "comments"}`}
                       </span>
                     </p>
                   </div>

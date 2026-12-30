@@ -19,8 +19,20 @@ export function excerptScale(excerpt: string) {
   return "excerpt-short";
 }
 
+export function plainTextFromBody(body: string) {
+  return body
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function wordCount(text: string) {
-  const trimmed = text.trim();
+  const trimmed = plainTextFromBody(text);
   if (!trimmed) return 0;
   return trimmed.split(/\s+/).filter((word) => /[A-Za-z0-9]/.test(word)).length;
 }
@@ -35,7 +47,7 @@ export function formatDate(iso: string) {
 }
 
 export function plainExcerpt(body: string, max = 180) {
-  const plain = body
+  const plain = plainTextFromBody(body)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/[#>*_\[\]()`]/g, " ")
     .replace(/\s+/g, " ")
@@ -56,4 +68,8 @@ export function safeHref(href?: string) {
   if (!href) return undefined;
   if (/^(https?:|mailto:|\/|#)/i.test(href)) return href;
   return undefined;
+}
+
+export function readLabel(count: number) {
+  return `${count} ${count === 1 ? "read" : "reads"}`;
 }

@@ -8,6 +8,7 @@ import {
   StoreWriteError,
   writeRemoteStore,
 } from "./activity";
+import { articleBodyToHtml } from "./articleHtml";
 import { plainExcerpt, readingMinutes } from "./format";
 import { seedStore } from "./seed";
 import type {
@@ -39,6 +40,7 @@ function fileRecord(store: StoreData): StoreData {
     posts: store.posts,
     comments: store.comments,
     reactions: store.reactions,
+    reads: store.reads ?? [],
   };
 }
 
@@ -83,6 +85,7 @@ function readFileStore(): StoreData {
       throw new Error("Blog data is missing posts, comments, or reactions.");
     }
     parsed.posts = parsed.posts.map(normalizePost);
+    parsed.reads = Array.isArray(parsed.reads) ? parsed.reads : [];
     return parsed;
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -104,6 +107,7 @@ async function load(): Promise<LoadedStore> {
       posts: remote.posts.map(normalizePost),
       comments: remote.comments,
       reactions: remote.reactions,
+      reads: remote.reads ?? [],
       activityEtag: remote.etag,
       activityUnreadable: false,
     };
@@ -246,6 +250,7 @@ function decorate(post: StoredPost, store: StoreData, visitorId: string | null):
     updatedAt: post.updatedAt,
     readingMinutes: readingMinutes(post.body),
     commentCount: comments.length,
+    readCount: store.reads.filter((read) => read.postId === post.id).length,
     leadTake: takes[0] ?? null,
     takes,
     sources: post.sources,
@@ -355,12 +360,12 @@ function validate(input: PostInput, existing: Take[]): { error: string } | {
   sources: Source[];
 } {
   const title = cleanLine(input.title).replace(/\s+/g, " ");
-  const body = input.body.replace(/\r\n/g, "\n").trim();
+  const body = articleBodyToHtml(input.body);
   if (!title) return { error: "Give the post a title." };
   if (title.length > 200) return { error: "Keep the title under 200 characters." };
-  if (!body) return { error: "Write the post before publishing." };
-  if (body.length > 40000) {
-    return { error: "This post is too long for the editor (40,000 characters)." };
+  if (!plainExcerpt(body, 20) && !body.includes("<img")) return { error: "Write the post before publishing." };
+  if (body.length > 200000) {
+    return { error: "This post is too long for the editor." };
   }
 
   const excerptSource = input.excerpt.replace(/\r\n/g, "\n").replace(/[^\S\n]+/g, " ").trim();
@@ -468,6 +473,7 @@ export async function listEditorPosts(): Promise<PostSummary[]> {
       createdAt: post.createdAt,
       updatedAt: post.updatedAt,
       commentCount: store.comments.filter((comment) => comment.postId === post.id).length,
+      readCount: store.reads.filter((read) => read.postId === post.id).length,
     }));
 }
 
@@ -486,6 +492,7 @@ export async function getEditorPost(id: string): Promise<EditorPost | null> {
     sources: post.sources,
     status: post.status,
     updatedAt: post.updatedAt,
+    readCount: store.reads.filter((read) => read.postId === post.id).length,
     comments: store.comments
       .filter((comment) => comment.postId === post.id)
       .sort(byOldest)
@@ -579,7 +586,7 @@ export async function saveDraftRecord(
   const store = await load();
   const title = cleanLine(input.title).replace(/\s+/g, " ").slice(0, 200);
   const excerpt = input.excerpt.replace(/\r\n/g, "\n").replace(/[^\S\n]+/g, " ").trim().slice(0, 500);
-  const body = input.body.replace(/\r\n/g, "\n").slice(0, 40000);
+  const body = articleBodyToHtml(input.body).slice(0, 200000);
   const tags = parseTags(input.tags, false);
   const takes = parseTakes(input.takes, false);
   const sources = parseSources(input.sources, false);
@@ -647,6 +654,7 @@ export async function deletePostRecord(id: string): Promise<{ error: string } | 
   store.posts = store.posts.filter((item) => item.id !== id);
   store.comments = store.comments.filter((comment) => comment.postId !== id);
   store.reactions = store.reactions.filter((reaction) => !takeIds.has(reaction.takeId));
+  store.reads = store.reads.filter((read) => read.postId !== id);
   const failed = await savePosts(store);
   if (failed) return failed;
   return { ok: true };
@@ -704,6 +712,17 @@ export function deleteCommentRecord(
     await saveStore(store, "activity");
     const post = store.posts.find((item) => item.id === comment.postId);
     return { ok: true as const, slug: post?.slug ?? null };
+  });
+}
+
+export function recordRead(slug: string, visitorId: string): Promise<{ error: string } | { count: number }> {
+  return withActivityRetry(async (store) => {
+    const post = store.posts.find((item) => item.slug === slug && item.status !== "draft");
+    if (!post) return { error: "That post no longer exists." };
+    const seen = store.reads.some((read) => read.postId === post.id && read.visitorId === visitorId);
+    if (!seen) store.reads.push({ postId: post.id, visitorId });
+    if (!seen) await saveStore(store, "activity");
+    return { count: store.reads.filter((read) => read.postId === post.id).length };
   });
 }
 

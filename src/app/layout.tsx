@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Fraunces, Outfit, Source_Serif_4 } from "next/font/google";
+import { Fraunces, Libre_Baskerville, Merriweather, Outfit, Source_Serif_4 } from "next/font/google";
 import { Footer } from "@/components/Footer";
 import { Header } from "@/components/Header";
 import { site } from "@/lib/site";
@@ -23,6 +23,18 @@ const sans = Outfit({
   weight: ["400", "500", "600"],
 });
 
+const baskerville = Libre_Baskerville({
+  subsets: ["latin"],
+  variable: "--font-baskerville",
+  weight: ["400", "700"],
+});
+
+const merriweather = Merriweather({
+  subsets: ["latin"],
+  variable: "--font-merriweather",
+  weight: ["400", "700"],
+});
+
 export const metadata: Metadata = {
   title: {
     default: site.name,
@@ -43,7 +55,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${display.variable} ${serif.variable} ${sans.variable}`}>
+    <html lang="en" className={`${display.variable} ${serif.variable} ${sans.variable} ${baskerville.variable} ${merriweather.variable}`}>
       <body>
         <a className="skip" href="#content">
           Skip to content

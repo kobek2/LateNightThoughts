@@ -2,45 +2,51 @@
 
 import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { wordCount } from "@/lib/format";
-import { htmlToMarkdown, markdownToHtml, normalizeEditor, normalizeUrl } from "@/lib/richText";
-
-type FormatKind = "bold" | "italic" | "heading" | "quote" | "list" | "steps" | "link";
-type Active = Record<"bold" | "italic" | "heading" | "quote" | "list" | "steps", boolean>;
+import {
+  applyInlineStyle,
+  changeIndent,
+  clearFormatting,
+  currentBlock,
+  editorFonts,
+  editorHighlights,
+  editorSizes,
+  restoreRange,
+  saveRange,
+  setBlockStyle,
+} from "@/lib/editorFormat";
+import { editorHtml, normalizeEditor, normalizeUrl, repairLists } from "@/lib/richText";
 
 type SurfaceHandle = {
   element: HTMLDivElement | null;
-  load: (markdown: string) => void;
+  load: (html: string) => void;
 };
 
-const actions: { kind: FormatKind; label: string; shortcut?: string }[] = [
-  { kind: "bold", label: "Bold", shortcut: "⌘B" },
-  { kind: "italic", label: "Italic", shortcut: "⌘I" },
-  { kind: "heading", label: "Heading" },
-  { kind: "quote", label: "Quote" },
-  { kind: "list", label: "List" },
-  { kind: "steps", label: "Steps" },
-  { kind: "link", label: "Link", shortcut: "⌘K" },
-];
-
-const emptyActive: Active = {
-  bold: false,
-  italic: false,
-  heading: false,
-  quote: false,
-  list: false,
-  steps: false,
+type Handlers = {
+  onInput: () => void;
+  onCommand: (kind: string) => void;
 };
 
 export function BodyField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const surface = useRef<SurfaceHandle>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const linkRef = useRef<HTMLInputElement>(null);
   const savedRange = useRef<Range | null>(null);
   const onChangeRef = useRef(onChange);
-  const handlers = useRef({ onInput: () => {}, onCommand: (_kind: FormatKind) => {} });
+  const handlers = useRef<Handlers>({ onInput: () => {}, onCommand: () => {} });
   const [linkUrl, setLinkUrl] = useState<string | null>(null);
-  const [active, setActive] = useState<Active>(emptyActive);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [active, setActive] = useState({
+    bold: false,
+    italic: false,
+    underline: false,
+    strike: false,
+    list: false,
+    steps: false,
+    quote: false,
+  });
   onChangeRef.current = onChange;
-  handlers.current = { onInput: publishMarkdown, onCommand: apply };
+  handlers.current = { onInput: publishHtml, onCommand: (kind) => apply(kind) };
 
   useLayoutEffect(() => {
     surface.current?.load(value);
@@ -56,39 +62,110 @@ export function BodyField({ value, onChange }: { value: string; onChange: (value
     if (linkUrl !== null) linkRef.current?.focus();
   }, [linkUrl]);
 
-  function publishMarkdown() {
+  function remember() {
     const root = surface.current?.element;
-    if (!root || !surface.current) return "";
-    const markdown = htmlToMarkdown(root);
-    surface.current.load(markdown);
-    onChangeRef.current(markdown);
-    setActive(readActive(root));
-    return markdown;
+    if (root) savedRange.current = saveRange(root);
   }
 
-  function apply(kind: FormatKind) {
+  function focusSaved() {
     const root = surface.current?.element;
-    if (!root) return;
+    if (!root) return null;
     root.focus();
+    restoreRange(savedRange.current);
     document.execCommand("defaultParagraphSeparator", false, "p");
+    return root;
+  }
+
+  function publishHtml() {
+    const root = surface.current?.element;
+    if (!root || !surface.current) return "";
+    repairLists(root);
+    const html = root.innerHTML;
+    surface.current.load(html);
+    onChangeRef.current(html);
+    setActive(readActive(root));
+    return html;
+  }
+
+  function apply(kind: string) {
+    const root = focusSaved();
+    if (!root) return;
     normalizeEditor(root);
     if (!root.innerHTML.trim()) root.innerHTML = "<p><br></p>";
-    const selected = window.getSelection()?.anchorNode ?? null;
-    const block = selected ? blockElement(selected, root) : null;
+    const block = currentBlock(root);
     if (kind === "bold") document.execCommand("bold");
     else if (kind === "italic") document.execCommand("italic");
-    else if (kind === "heading") document.execCommand("formatBlock", false, block?.tagName === "H2" ? "p" : "h2");
-    else if (kind === "quote") {
-      document.execCommand("formatBlock", false, block?.closest("blockquote") ? "p" : "blockquote");
+    else if (kind === "underline") document.execCommand("underline");
+    else if (kind === "strike") document.execCommand("strikeThrough");
+    else if (kind === "undo") document.execCommand("undo");
+    else if (kind === "redo") document.execCommand("redo");
+    else if (kind === "left" || kind === "center" || kind === "right" || kind === "justify") {
+      document.execCommand(
+        kind === "left" ? "justifyLeft" : kind === "center" ? "justifyCenter" : kind === "right" ? "justifyRight" : "justifyFull",
+      );
     } else if (kind === "list") document.execCommand("insertUnorderedList");
     else if (kind === "steps") document.execCommand("insertOrderedList");
-    else {
-      savedRange.current = currentRange(root);
+    else if (kind === "quote") {
+      document.execCommand("formatBlock", false, block?.closest("blockquote") ? "p" : "blockquote");
+    } else if (kind === "clear") clearFormatting(root);
+    else if (kind === "outdent") changeIndent(root, -1);
+    else if (kind === "indent") changeIndent(root, 1);
+    else if (kind === "link") {
+      savedRange.current = saveRange(root);
       const anchor = anchorFromSelection(root);
       setLinkUrl(anchor?.getAttribute("href") ?? "https://");
       return;
+    } else if (kind === "image") {
+      savedRange.current = saveRange(root);
+      fileRef.current?.click();
+      return;
     }
-    publishMarkdown();
+    repairLists(root);
+    publishHtml();
+  }
+
+  function applyStyle(tag: string) {
+    const root = focusSaved();
+    if (!root) return;
+    if (tag === "blockquote") document.execCommand("formatBlock", false, "blockquote");
+    else document.execCommand("formatBlock", false, tag);
+    repairLists(root);
+    publishHtml();
+  }
+
+  function applyFont(font: string) {
+    const root = focusSaved();
+    if (!root || !font) return;
+    applyInlineStyle(root, { "font-family": font });
+    publishHtml();
+  }
+
+  function applySize(size: string) {
+    const root = focusSaved();
+    if (!root || !size) return;
+    applyInlineStyle(root, { "font-size": `${size}px` });
+    publishHtml();
+  }
+
+  function applyColor(color: string) {
+    const root = focusSaved();
+    if (!root || !color) return;
+    applyInlineStyle(root, { color });
+    publishHtml();
+  }
+
+  function applyHighlight(color: string) {
+    const root = focusSaved();
+    if (!root || !color) return;
+    applyInlineStyle(root, { "background-color": color });
+    publishHtml();
+  }
+
+  function applySpacing(value: string) {
+    const root = focusSaved();
+    if (!root || !value) return;
+    setBlockStyle(root, { "line-height": value });
+    publishHtml();
   }
 
   function commitLink() {
@@ -96,41 +173,129 @@ export function BodyField({ value, onChange }: { value: string; onChange: (value
     if (!root || linkUrl === null) return;
     const url = normalizeUrl(linkUrl);
     root.focus();
+    restoreRange(savedRange.current);
     const selection = window.getSelection();
-    const range = savedRange.current;
-    if (range && selection) {
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
     if (!url) document.execCommand("unlink");
     else if (selection?.isCollapsed) {
       const label = url.replace(/^https?:\/\//, "");
       document.execCommand("insertHTML", false, `<a href="${escapeAttr(url)}">${escapeText(label)}</a>`);
     } else document.execCommand("createLink", false, url);
     setLinkUrl(null);
-    publishMarkdown();
+    publishHtml();
+  }
+
+  async function uploadImage(file: File) {
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const data = new FormData();
+      data.append("file", file);
+      const response = await fetch("/api/uploads", { method: "POST", body: data });
+      const result = (await response.json()) as { error?: string; url?: string; alt?: string };
+      if (!response.ok || !result.url) {
+        setUploadError(result.error || "The image could not be uploaded.");
+        return;
+      }
+      const root = focusSaved();
+      if (!root) return;
+      const figure = document.createElement("figure");
+      const image = document.createElement("img");
+      image.src = result.url;
+      image.alt = result.alt || "Article image";
+      const caption = document.createElement("figcaption");
+      caption.textContent = "Caption";
+      figure.append(image, caption);
+      const block = currentBlock(root);
+      if (block) block.after(figure);
+      else root.append(figure);
+      publishHtml();
+    } catch {
+      setUploadError("The image could not be uploaded.");
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
   }
 
   return (
-    <div className="field">
+    <div className="field body-field">
       <div className="section-head">
         <span className="label">Body</span>
       </div>
-      <div className="format-bar" role="toolbar" aria-label="Body formatting">
-        {actions.map((action) => (
-          <button
-            key={action.kind}
-            type="button"
-            className={`format-${action.kind}${action.kind !== "link" && active[action.kind] ? " is-active" : ""}`}
-            title={action.shortcut ? `${action.label} (${action.shortcut})` : action.label}
-            aria-label={action.label}
-            aria-pressed={action.kind === "link" ? undefined : active[action.kind]}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => apply(action.kind)}
-          >
-            {action.label}
+      <div className="format-dock">
+        <div className="format-bar" role="toolbar" aria-label="Body formatting">
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("undo")}>
+            Undo
           </button>
-        ))}
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("redo")}>
+            Redo
+          </button>
+          <select className="format-select" aria-label="Style" defaultValue="" onMouseDown={remember} onChange={(event) => { applyStyle(event.target.value); event.target.value = ""; }}>
+            <option value="" disabled>Style</option>
+            <option value="p">Normal</option>
+            <option value="h1">Heading 1</option>
+            <option value="h2">Heading 2</option>
+            <option value="h3">Heading 3</option>
+            <option value="blockquote">Quote</option>
+          </select>
+          <select className="format-select" aria-label="Font" defaultValue="" onMouseDown={remember} onChange={(event) => { applyFont(event.target.value); event.target.value = ""; }}>
+            <option value="" disabled>Font</option>
+            {editorFonts.map((font) => (
+              <option key={font.label} value={font.value}>{font.label}</option>
+            ))}
+          </select>
+          <select className="format-select format-size" aria-label="Size" defaultValue="" onMouseDown={remember} onChange={(event) => { applySize(event.target.value); event.target.value = ""; }}>
+            <option value="" disabled>Size</option>
+            {editorSizes.map((size) => (
+              <option key={size} value={size}>{size}</option>
+            ))}
+          </select>
+          <button type="button" className={`format-bold${active.bold ? " is-active" : ""}`} aria-pressed={active.bold} title="Bold (⌘B)" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("bold")}>B</button>
+          <button type="button" className={`format-italic${active.italic ? " is-active" : ""}`} aria-pressed={active.italic} title="Italic (⌘I)" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("italic")}>I</button>
+          <button type="button" className={`format-underline${active.underline ? " is-active" : ""}`} aria-pressed={active.underline} title="Underline (⌘U)" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("underline")}>U</button>
+          <button type="button" className={`format-strike${active.strike ? " is-active" : ""}`} aria-pressed={active.strike} title="Strikethrough" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("strike")}>S</button>
+          <label className="format-swatch" title="Text color">
+            <span>A</span>
+            <input type="color" aria-label="Text color" defaultValue="#1a1714" onMouseDown={remember} onChange={(event) => applyColor(event.target.value)} />
+          </label>
+          <select className="format-select" aria-label="Highlight" defaultValue="" onMouseDown={remember} onChange={(event) => { applyHighlight(event.target.value); event.target.value = ""; }}>
+            <option value="" disabled>Highlight</option>
+            {editorHighlights.map((item) => (
+              <option key={item.label} value={item.value}>{item.label}</option>
+            ))}
+          </select>
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("left")}>Left</button>
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("center")}>Center</button>
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("right")}>Right</button>
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("justify")}>Justify</button>
+          <button type="button" className={`format-tool${active.list ? " is-active" : ""}`} aria-pressed={active.list} onMouseDown={(event) => event.preventDefault()} onClick={() => apply("list")}>List</button>
+          <button type="button" className={`format-tool${active.steps ? " is-active" : ""}`} aria-pressed={active.steps} onMouseDown={(event) => event.preventDefault()} onClick={() => apply("steps")}>Steps</button>
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("outdent")}>Outdent</button>
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("indent")}>Indent</button>
+          <select className="format-select" aria-label="Line spacing" defaultValue="" onMouseDown={remember} onChange={(event) => { applySpacing(event.target.value); event.target.value = ""; }}>
+            <option value="" disabled>Spacing</option>
+            <option value="1">1.0</option>
+            <option value="1.15">1.15</option>
+            <option value="1.5">1.5</option>
+            <option value="2">2.0</option>
+          </select>
+          <button type="button" className="format-tool" title="Link (⌘K)" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("link")}>Link</button>
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("image")} disabled={uploading}>
+            {uploading ? "Uploading…" : "Image"}
+          </button>
+          <button type="button" className="format-tool" onMouseDown={(event) => event.preventDefault()} onClick={() => apply("clear")}>Clear</button>
+          <input
+            ref={fileRef}
+            className="editor-fallback"
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/gif"
+            aria-label="Upload an image"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void uploadImage(file);
+            }}
+          />
+        </div>
       </div>
       {linkUrl !== null && (
         <div className="link-bar">
@@ -160,6 +325,7 @@ export function BodyField({ value, onChange }: { value: string; onChange: (value
           </button>
         </div>
       )}
+      {uploadError && <p className="form-error">{uploadError}</p>}
       <div className="editor-frame">
         {!value.trim() && <span className="editor-placeholder">Write the argument.</span>}
         <WritingSurface ref={surface} initial={value} handlers={handlers} />
@@ -173,97 +339,107 @@ export function BodyField({ value, onChange }: { value: string; onChange: (value
 }
 
 const WritingSurface = memo(
-  forwardRef<SurfaceHandle, { initial: string; handlers: RefObject<{ onInput: () => void; onCommand: (kind: FormatKind) => void }> }>(
-    function WritingSurface({ initial, handlers }, forwarded) {
-      const ref = useRef<HTMLDivElement>(null);
-      const emitted = useRef(initial);
+  forwardRef<SurfaceHandle, { initial: string; handlers: RefObject<Handlers> }>(function WritingSurface({ initial, handlers }, forwarded) {
+    const ref = useRef<HTMLDivElement>(null);
+    const emitted = useRef(initial);
 
-      useLayoutEffect(() => {
-        if (ref.current) ref.current.innerHTML = markdownToHtml(emitted.current);
-      }, []);
+    useLayoutEffect(() => {
+      if (ref.current) ref.current.innerHTML = editorHtml(emitted.current);
+    }, []);
 
-      useImperativeHandle(forwarded, () => ({
-        get element() {
-          return ref.current;
-        },
-        load(markdown: string) {
-          if (markdown === emitted.current) return;
-          emitted.current = markdown;
-          const root = ref.current;
-          if (!root || root.contains(document.activeElement)) return;
-          root.innerHTML = markdownToHtml(markdown);
-        },
-      }));
+    useImperativeHandle(forwarded, () => ({
+      get element() {
+        return ref.current;
+      },
+      load(html: string) {
+        if (html === emitted.current) return;
+        emitted.current = html;
+        const root = ref.current;
+        if (!root || root.contains(document.activeElement)) return;
+        root.innerHTML = editorHtml(html);
+      },
+    }));
 
-      return (
-        <div
-          ref={ref}
-          className="editor-surface"
-          contentEditable
-          role="textbox"
-          aria-multiline="true"
-          aria-label="Body"
-          suppressContentEditableWarning
-          onFocus={() => document.execCommand("defaultParagraphSeparator", false, "p")}
-          onInput={() => {
-            if (ref.current) normalizeEditor(ref.current);
-            handlers.current.onInput();
-          }}
-          onKeyDown={(event) => {
-            const command = event.metaKey || event.ctrlKey;
-            if (!command) return;
-            const key = event.key.toLowerCase();
-            if (key === "b" || key === "i" || key === "k") {
-              event.preventDefault();
-              handlers.current.onCommand(key === "b" ? "bold" : key === "i" ? "italic" : "link");
-            } else if (key === "enter") {
-              event.preventDefault();
-              event.currentTarget.closest("form")?.requestSubmit();
-            }
-          }}
-          onPaste={(event) => {
+    return (
+      <div
+        ref={ref}
+        className="editor-surface prose"
+        contentEditable
+        role="textbox"
+        aria-multiline="true"
+        aria-label="Body"
+        suppressContentEditableWarning
+        onFocus={() => document.execCommand("defaultParagraphSeparator", false, "p")}
+        onInput={() => {
+          if (ref.current) {
+            normalizeEditor(ref.current);
+            repairLists(ref.current);
+          }
+          handlers.current.onInput();
+        }}
+        onKeyDown={(event) => {
+          const command = event.metaKey || event.ctrlKey;
+          if (event.key === "Tab") {
             event.preventDefault();
-            const text = event.clipboardData.getData("text/plain");
-            document.execCommand("insertHTML", false, markdownToHtml(text) || escapeText(text));
+            const root = event.currentTarget;
+            changeIndent(root, event.shiftKey ? -1 : 1);
             handlers.current.onInput();
-          }}
-        />
-      );
-    },
-  ),
+            return;
+          }
+          if (!command) return;
+          const key = event.key.toLowerCase();
+          if (key === "b" || key === "i" || key === "u" || key === "k") {
+            event.preventDefault();
+            handlers.current.onCommand(key === "b" ? "bold" : key === "i" ? "italic" : key === "u" ? "underline" : "link");
+          } else if (key === "z") {
+            event.preventDefault();
+            handlers.current.onCommand(event.shiftKey ? "redo" : "undo");
+          } else if (key === "enter") {
+            event.preventDefault();
+            event.currentTarget.closest("form")?.requestSubmit();
+          }
+        }}
+        onPaste={(event) => {
+          const image = [...event.clipboardData.files].find((file) => file.type.startsWith("image/"));
+          if (image) {
+            event.preventDefault();
+            const input = event.currentTarget.closest(".body-field")?.querySelector<HTMLInputElement>('input[type="file"]');
+            if (input) {
+              const transfer = new DataTransfer();
+              transfer.items.add(image);
+              input.files = transfer.files;
+              input.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+            return;
+          }
+          event.preventDefault();
+          const html = event.clipboardData.getData("text/html");
+          const text = event.clipboardData.getData("text/plain");
+          document.execCommand("insertHTML", false, html || editorHtml(text) || escapeText(text));
+          handlers.current.onInput();
+        }}
+      />
+    );
+  }),
   () => true,
 );
 
-function readActive(root: HTMLElement | null): Active {
-  if (!root) return emptyActive;
+function readActive(root: HTMLElement | null) {
+  if (!root) return { bold: false, italic: false, underline: false, strike: false, list: false, steps: false, quote: false };
   const selection = window.getSelection();
-  if (!selection?.anchorNode || !root.contains(selection.anchorNode)) return emptyActive;
-  const block = blockElement(selection.anchorNode, root);
+  if (!selection?.anchorNode || !root.contains(selection.anchorNode)) {
+    return { bold: false, italic: false, underline: false, strike: false, list: false, steps: false, quote: false };
+  }
+  const element = selection.anchorNode instanceof HTMLElement ? selection.anchorNode : selection.anchorNode.parentElement;
   return {
     bold: document.queryCommandState("bold"),
     italic: document.queryCommandState("italic"),
-    heading: block?.tagName === "H2",
-    quote: Boolean(block?.closest("blockquote")),
-    list: Boolean(block?.closest("ul")),
-    steps: Boolean(block?.closest("ol")),
+    underline: document.queryCommandState("underline"),
+    strike: document.queryCommandState("strikeThrough"),
+    list: Boolean(element?.closest("ul")),
+    steps: Boolean(element?.closest("ol")),
+    quote: Boolean(element?.closest("blockquote")),
   };
-}
-
-function blockElement(node: Node, root: HTMLElement) {
-  let current: Node | null = node;
-  while (current && current !== root) {
-    if (current instanceof HTMLElement && current.parentElement === root) return current;
-    current = current.parentNode;
-  }
-  return null;
-}
-
-function currentRange(root: HTMLElement) {
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || !selection.anchorNode || !root.contains(selection.anchorNode)) {
-    return null;
-  }
-  return selection.getRangeAt(0).cloneRange();
 }
 
 function anchorFromSelection(root: HTMLElement) {

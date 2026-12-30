@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { excerptScale, formatDate, titleScale } from "@/lib/format";
+import { excerptScale, formatDate, readLabel, titleScale } from "@/lib/format";
 import { site } from "@/lib/site";
 import type { PostView } from "@/lib/types";
 import { StanceControl } from "./StanceControl";
@@ -17,6 +17,7 @@ export function FeaturedStory({ post }: { post: PostView }) {
         <p className="rail-meta">
           <time dateTime={post.createdAt}>{formatDate(post.createdAt)}</time>
           <span>{post.readingMinutes} min read</span>
+          <span>{readLabel(post.readCount)}</span>
           <span>{countLabel(post.commentCount, "comment")}</span>
           <span>By {site.author}</span>
         </p>
@@ -68,6 +69,8 @@ export function StoryRow({ post, index }: { post: PostView; index: string }) {
           <time dateTime={post.createdAt}>{formatDate(post.createdAt)}</time>
           <span aria-hidden="true">·</span>
           <span>{post.readingMinutes} min read</span>
+          <span aria-hidden="true">·</span>
+          <span>{readLabel(post.readCount)}</span>
           <span aria-hidden="true">·</span>
           <span>{countLabel(post.commentCount, "comment")}</span>
         </p>

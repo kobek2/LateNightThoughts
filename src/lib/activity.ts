@@ -36,6 +36,7 @@ export async function readRemoteStore(): Promise<(StoreData & { etag: string }) 
     posts: parsed.posts,
     comments: parsed.comments,
     reactions: parsed.reactions,
+    reads: Array.isArray(parsed.reads) ? parsed.reads : [],
     etag: result.blob.etag.replace(/^W\//, "").replaceAll('"', ""),
   };
 }
@@ -48,6 +49,7 @@ export async function writeRemoteStore(store: StoreData, etag: string | null) {
         posts: store.posts,
         comments: store.comments,
         reactions: store.reactions,
+        reads: store.reads,
       }),
       {
         access: "private",

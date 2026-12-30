@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ArticleBody } from "@/components/ArticleBody";
 import { CommentSection } from "@/components/CommentSection";
-import { Markdown } from "@/components/Markdown";
+import { RecordRead } from "@/components/RecordRead";
 import { StanceControl } from "@/components/StanceControl";
 import { Tags } from "@/components/Tags";
 import { excerptScale, formatDate, safeHref, titleScale } from "@/lib/format";
@@ -42,6 +43,8 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
         <time dateTime={post.createdAt}>{formatDate(post.createdAt)}</time>
         <span aria-hidden="true">·</span>
         <span>{post.readingMinutes} min read</span>
+        <span aria-hidden="true">·</span>
+        <RecordRead slug={post.slug} initial={post.readCount} />
         {post.updatedAt !== post.createdAt && (
           <>
             <span aria-hidden="true">·</span>
@@ -50,7 +53,7 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
         )}
       </p>
       <Tags tags={post.tags} />
-      <Markdown source={post.body} />
+      <ArticleBody source={post.body} />
       {post.sources.length > 0 && (
         <section className="sources" aria-labelledby="sources-heading">
           <h2 id="sources-heading" className="section-title">

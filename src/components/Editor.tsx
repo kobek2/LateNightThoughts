@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { updatePost } from "@/lib/actions";
 import { OPEN_DRAFT_KEY, SESSION_DRAFT_KEY, draftStorageKey } from "@/lib/constants";
-import { excerptScale, formatDate, titleScale } from "@/lib/format";
+import { excerptScale, formatDate, readLabel, titleScale } from "@/lib/format";
 import type { DraftInput, EditorPost } from "@/lib/types";
 import { BodyField } from "./BodyField";
 import { DeletePostButton } from "./DeletePostButton";
@@ -345,6 +345,8 @@ export function Editor({ post, fresh = false }: { post: EditorPost | null; fresh
       {post && published && (
         <p className="hint">
           The link stays <span>/posts/{post.slug}</span> when you change the title.
+          {" "}
+          {readLabel(post.readCount)} so far.
         </p>
       )}
       <label className="field">
