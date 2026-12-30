@@ -4,3 +4,6 @@ node_modules
 data/store.json.tmp
 *.log
 tsconfig.tsbuildinfo
+.vercel
+.env*
+!.env.example

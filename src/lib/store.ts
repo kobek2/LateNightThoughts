@@ -4,9 +4,9 @@ import path from "path";
 import {
   activityRemote,
   isActivityConflict,
-  readRemoteActivity,
+  readRemoteStore,
   StoreWriteError,
-  writeRemoteActivity,
+  writeRemoteStore,
 } from "./activity";
 import { plainExcerpt, readingMinutes } from "./format";
 import { seedStore } from "./seed";
@@ -53,8 +53,8 @@ function writeFileStore(store: StoreData, purpose: "posts" | "activity") {
     if (process.env.VERCEL || code === "EROFS" || code === "EACCES" || code === "EPERM") {
       throw new StoreWriteError(
         purpose === "posts"
-          ? "Posts can only be published from your computer."
-          : "Comments could not be saved on the live site.",
+          ? "The post could not be saved on the live site."
+          : "That could not be saved on the live site.",
       );
     }
     throw error;
@@ -98,10 +98,10 @@ async function load(): Promise<LoadedStore> {
     return { ...file, activityEtag: null, activityUnreadable: false };
   }
   try {
-    const remote = await readRemoteActivity();
+    const remote = await readRemoteStore();
     if (!remote) return { ...file, activityEtag: null, activityUnreadable: false };
     return {
-      posts: file.posts,
+      posts: remote.posts.map(normalizePost),
       comments: remote.comments,
       reactions: remote.reactions,
       activityEtag: remote.etag,
@@ -112,18 +112,19 @@ async function load(): Promise<LoadedStore> {
   }
 }
 
-async function saveActivity(store: LoadedStore) {
+async function saveStore(store: LoadedStore, purpose: "posts" | "activity") {
   if (!activityRemote()) {
-    writeFileStore(store, "activity");
+    writeFileStore(store, purpose);
     return;
   }
   if (store.activityUnreadable) {
-    throw new StoreWriteError("Comments could not be saved on the live site.");
+    throw new StoreWriteError(
+      purpose === "posts"
+        ? "The post could not be saved on the live site."
+        : "That could not be saved on the live site.",
+    );
   }
-  await writeRemoteActivity(
-    { comments: store.comments, reactions: store.reactions },
-    store.activityEtag,
-  );
+  await writeRemoteStore(store, store.activityEtag);
 }
 
 async function withActivityRetry<T>(
@@ -143,12 +144,13 @@ async function withActivityRetry<T>(
   return { error: "That could not be saved. Try again." };
 }
 
-function savePosts(store: StoreData): { error: string } | null {
+async function savePosts(store: LoadedStore): Promise<{ error: string } | null> {
   try {
-    writeFileStore(store, "posts");
+    await saveStore(store, "posts");
     return null;
   } catch (error) {
     if (error instanceof StoreWriteError) return { error: error.message };
+    if (isActivityConflict(error)) return { error: "That could not be saved. Try again." };
     throw error;
   }
 }
@@ -530,7 +532,7 @@ export async function createPostRecord(input: PostInput): Promise<{ error: strin
     updatedAt: now,
   };
   store.posts.push(post);
-  const failed = savePosts(store);
+  const failed = await savePosts(store);
   if (failed) return failed;
   return { slug: post.slug };
 }
@@ -561,7 +563,7 @@ export async function updatePostRecord(
       comment.takeId = null;
     }
   }
-  const failed = savePosts(store);
+  const failed = await savePosts(store);
   if (failed) return failed;
   return { slug: post.slug };
 }
@@ -614,7 +616,7 @@ export async function saveDraftRecord(
         comment.takeId = null;
       }
     }
-    const failed = savePosts(store);
+    const failed = await savePosts(store);
     if (failed) return failed;
     return { id: existing.id, slug: existing.slug, status: existing.status, updatedAt: now };
   }
@@ -632,7 +634,7 @@ export async function saveDraftRecord(
     updatedAt: now,
   };
   store.posts.push(post);
-  const failed = savePosts(store);
+  const failed = await savePosts(store);
   if (failed) return failed;
   return { id: post.id, slug: post.slug, status: post.status, updatedAt: now };
 }
@@ -645,7 +647,7 @@ export async function deletePostRecord(id: string): Promise<{ error: string } | 
   store.posts = store.posts.filter((item) => item.id !== id);
   store.comments = store.comments.filter((comment) => comment.postId !== id);
   store.reactions = store.reactions.filter((reaction) => !takeIds.has(reaction.takeId));
-  const failed = savePosts(store);
+  const failed = await savePosts(store);
   if (failed) return failed;
   return { ok: true };
 }
@@ -683,7 +685,7 @@ export function addCommentRecord(input: {
       createdAt: new Date().toISOString(),
       visitorId: input.visitorId,
     });
-    await saveActivity(store);
+    await saveStore(store, "activity");
     return { ok: true as const, slug: post.slug };
   });
 }
@@ -699,7 +701,7 @@ export function deleteCommentRecord(
     const mine = Boolean(visitorId && comment.visitorId === visitorId);
     if (!mine && !moderator) return { error: "You can only remove your own comments." };
     store.comments = store.comments.filter((item) => item.id !== commentId);
-    await saveActivity(store);
+    await saveStore(store, "activity");
     const post = store.posts.find((item) => item.id === comment.postId);
     return { ok: true as const, slug: post?.slug ?? null };
   });
@@ -725,7 +727,7 @@ export function setStanceRecord(
     } else {
       store.reactions.push({ takeId, visitorId, stance });
     }
-    await saveActivity(store);
+    await saveStore(store, "activity");
     const related = store.reactions.filter((reaction) => reaction.takeId === takeId);
     const mine = related.find((reaction) => reaction.visitorId === visitorId);
     return {
